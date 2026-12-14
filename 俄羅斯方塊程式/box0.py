@@ -41,7 +41,9 @@ MONITOR_INTERVAL = 0.5
 GAME_SPEED_MULTIPLIER = 1.5
 LATE_GAME_START_LEVEL = 6
 LATE_GAME_SPEED_MULTIPLIER = 1.0
-GAME_SCORE_MULTIPLIER = 1_000_000
+GAME_SCORE_MULTIPLIER = 100000
+SCORE_RECORD_DELAY_SECONDS = 120
+SCORE_RECORD_FILE = Path(__file__).with_name("tetris_2min_scores.jsonl")
 # 偏重多行清除與四消，同時保留避洞、控高的懲罰，降低盲目堆塔風險。
 AI_STRATEGY = {
     "singleLineClear": 100,
@@ -193,6 +195,167 @@ GAME_STARTED_EXPRESSION = r"""(() => {
     canvasNode && canvasNode.children
     && canvasNode.children.some((node) => node.name === "game-rootView")
   );
+})()"""
+GAME_TIMER_INSTALL_EXPRESSION = r"""(() => {
+  const frame = document.getElementById("tetris-game-iframe");
+  const gameWindow = frame && frame.contentWindow;
+  const scene = gameWindow && gameWindow.cc && gameWindow.cc.director
+    && gameWindow.cc.director.getScene();
+  const canvasNode = scene && scene.children
+    && scene.children.find((node) => node.name === "Canvas");
+  const gameStarted = Boolean(
+    canvasNode && canvasNode.children
+    && canvasNode.children.some((node) => node.name === "game-rootView")
+  );
+  if (!gameStarted) return { ready: false };
+
+  const stateKey = "__tetrisTwoMinuteScoreTimer";
+  const existingState = window[stateKey];
+  if (existingState && Number.isFinite(existingState.startedAt)) {
+    return { ready: true, startedAt: existingState.startedAtISO };
+  }
+
+  const panel = document.createElement("div");
+  panel.setAttribute("role", "status");
+  panel.style.cssText = [
+    "position:fixed",
+    "top:14px",
+    "right:14px",
+    "z-index:2147483647",
+    "box-sizing:border-box",
+    "min-width:220px",
+    "padding:10px 14px",
+    "border:1px solid rgba(255,255,255,.35)",
+    "border-radius:8px",
+    "background:rgba(0,0,0,.88)",
+    "color:#fff",
+    "font:600 16px/1.5 system-ui,sans-serif",
+    "text-align:left",
+    "pointer-events:none",
+    "box-shadow:0 2px 12px rgba(0,0,0,.4)",
+  ].join(";");
+  const timerText = document.createElement("div");
+  const scoreText = document.createElement("div");
+  timerText.textContent = "遊戲時間 00:00 / 02:00";
+  scoreText.textContent = "2 分鐘分數：等待記錄";
+  panel.append(timerText, scoreText);
+  document.body.appendChild(panel);
+
+  const state = {
+    startedAt: performance.now(),
+    startedAtISO: new Date().toISOString(),
+    recorded: false,
+    score: null,
+    recordedAt: null,
+    elapsedMilliseconds: null,
+  };
+  window[stateKey] = state;
+
+  function readCurrentScore() {
+    const app = gameWindow && gameWindow.mBPSApp;
+    const sceneManager = app && typeof app.getSceneMgr === "function"
+      ? app.getSceneMgr()
+      : null;
+    const gameScene = sceneManager && sceneManager.getManagedScene("game");
+    const gameManager = gameScene && typeof gameScene.getGameMgr === "function"
+      ? gameScene.getGameMgr()
+      : null;
+    const game = gameManager && typeof gameManager.getGame === "function"
+      ? gameManager.getGame()
+      : null;
+    const player = game && typeof game.getPlayerAtIndex === "function"
+      ? game.getPlayerAtIndex(0)
+      : null;
+    const components = player && player.mComponents && player.mComponents.mObjects;
+    const scoreComponent = components && components.find(
+      (component) => typeof component.mScore === "number"
+    );
+    return scoreComponent ? scoreComponent.mScore : null;
+  }
+
+  function formatElapsed(milliseconds) {
+    const totalSeconds = Math.floor(milliseconds / 1000);
+    const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+    const seconds = String(totalSeconds % 60).padStart(2, "0");
+    return `${minutes}:${seconds}`;
+  }
+
+  function update() {
+    const elapsed = Math.max(0, performance.now() - state.startedAt);
+    timerText.textContent = `遊戲時間 ${formatElapsed(elapsed)} / 02:00`;
+
+    if (!state.recorded && elapsed >= __SCORE_RECORD_DELAY_MS__) {
+      const score = readCurrentScore();
+      state.score = Number.isFinite(score) ? score : null;
+      state.recordedAt = new Date().toISOString();
+      state.elapsedMilliseconds = Math.round(elapsed);
+      state.recorded = true;
+      scoreText.textContent = state.score === null
+        ? "2 分鐘分數：無法讀取"
+        : `2 分鐘分數：${state.score.toLocaleString("zh-TW")}`;
+    }
+
+    requestAnimationFrame(update);
+  }
+
+  requestAnimationFrame(update);
+  return { ready: true, startedAt: state.startedAtISO };
+})()"""
+GAME_TIMER_STATUS_EXPRESSION = r"""(() => {
+  const state = window.__tetrisTwoMinuteScoreTimer;
+  if (!state) return { ready: false, recorded: false };
+  return {
+    ready: true,
+    recorded: state.recorded,
+    score: state.score,
+    startedAt: state.startedAtISO,
+    recordedAt: state.recordedAt,
+    elapsedMilliseconds: state.elapsedMilliseconds,
+  };
+})()"""
+BACKGROUND_MUSIC_MUTE_EXPRESSION = r"""(() => {
+  const frame = document.getElementById("tetris-game-iframe");
+  const gameWindow = frame && frame.contentWindow;
+
+  let musicMuted = false;
+  let audioEngine = null;
+  try {
+    audioEngine = gameWindow && gameWindow.cc && gameWindow.cc.audioEngine;
+  } catch (error) {
+    // 跨來源 iframe 無法讀取遊戲引擎時，仍嘗試靜音外層頁面的背景音樂。
+  }
+  if (audioEngine) {
+    try {
+      if (typeof audioEngine.setMusicVolume === "function") {
+        audioEngine.setMusicVolume(0);
+        musicMuted = true;
+      }
+      if (typeof audioEngine.stopMusic === "function") {
+        audioEngine.stopMusic();
+        musicMuted = true;
+      }
+    } catch (error) {
+      // 若遊戲音效引擎尚未初始化，下一次監控時會再嘗試。
+    }
+  }
+
+  const documents = [document];
+  try {
+    if (gameWindow && gameWindow.document) documents.push(gameWindow.document);
+  } catch (error) {
+    // 保留外層頁面的靜音處理。
+  }
+  for (const pageDocument of documents) {
+    const music = pageDocument && pageDocument.getElementById("tetris-theme-music");
+    if (music && typeof music.pause === "function") {
+      music.pause();
+      music.muted = true;
+      music.volume = 0;
+      musicMuted = true;
+    }
+  }
+
+  return { ready: Boolean(gameWindow), muted: musicMuted };
 })()"""
 AI_LOOKAHEAD_CODE = r"""function installLookahead(ai, player, lineWeights, scoreMultiplier, depth, beamWidth, discount) {
   const finders = [ai.mTargetFinder1, ai.mTargetFinder2].filter(Boolean);
@@ -660,7 +823,22 @@ def game_expression(template: str) -> str:
     ).replace(
         "__AI_LOOKAHEAD_DISCOUNT__",
         repr(AI_LOOKAHEAD_DISCOUNT),
+    ).replace(
+        "__SCORE_RECORD_DELAY_MS__",
+        str(SCORE_RECORD_DELAY_SECONDS * 1000),
     )
+
+
+def append_score_record(status: dict[str, Any]) -> None:
+    """將兩分鐘時的分數以 JSON Lines 格式追加到紀錄檔。"""
+    record = {
+        "startedAt": status.get("startedAt"),
+        "recordedAt": status.get("recordedAt"),
+        "elapsedMilliseconds": status.get("elapsedMilliseconds"),
+        "score": status.get("score"),
+    }
+    with SCORE_RECORD_FILE.open("a", encoding="utf-8") as record_file:
+        record_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 
@@ -967,6 +1145,7 @@ def main():
         status = None
         while time.monotonic() < deadline:
             status = devtools.evaluate(game_expression(AI_READY_EXPRESSION))
+            devtools.evaluate(game_expression(BACKGROUND_MUSIC_MUTE_EXPRESSION))
             if (
                 status
                 and status.get("enabled")
@@ -997,6 +1176,12 @@ def main():
             raise RuntimeError("AI 已啟用，但遊戲沒有進入盤面；請確認遊戲主選單是否已顯示。")
 
 
+        music_status = devtools.evaluate(game_expression(BACKGROUND_MUSIC_MUTE_EXPRESSION))
+        timer_status = devtools.evaluate(game_expression(GAME_TIMER_INSTALL_EXPRESSION))
+        if not timer_status or not timer_status.get("ready"):
+            raise RuntimeError("遊戲已開始，但無法啟用右上角計時器。")
+
+
         hold_deadline = time.monotonic() + 5
         while time.monotonic() < hold_deadline:
             hold_status = devtools.evaluate(game_expression(AI_RUNTIME_OPTIONS_EXPRESSION))
@@ -1019,16 +1204,43 @@ def main():
             f"第 {LATE_GAME_START_LEVEL} 級起自動調為 {LATE_GAME_SPEED_MULTIPLIER:g} 倍。",
             flush=True,
         )
+        print(
+            f"右上角計時器已啟用；遊戲開始 {SCORE_RECORD_DELAY_SECONDS // 60} 分鐘時"
+            f"記錄分數到 {SCORE_RECORD_FILE.name}。",
+            flush=True,
+        )
+        if music_status and music_status.get("muted"):
+            print("背景音樂已關閉（遊戲音效保留）。", flush=True)
+        else:
+            print("尚未找到背景音樂控制介面，監控期間會持續嘗試關閉。", flush=True)
         print("遊戲正在瀏覽器中執行。", flush=True)
         print("停止時在這個終端機按 Ctrl+C，程式會關閉它啟動的瀏覽器。", flush=True)
 
 
         monitor_state = "ready"
         last_late_game = hold_status.get("lateGame")
+        score_record_logged = False
         while True:
             time.sleep(MONITOR_INTERVAL)
             if browser_process.poll() is not None:
                 raise RuntimeError("瀏覽器已關閉，停止監控。")
+
+
+            devtools.evaluate(game_expression(BACKGROUND_MUSIC_MUTE_EXPRESSION))
+            timer_status = devtools.evaluate(game_expression(GAME_TIMER_STATUS_EXPRESSION))
+            if timer_status and timer_status.get("recorded") and not score_record_logged:
+                score = timer_status.get("score")
+                score_text = "無法讀取" if score is None else f"{score:,}"
+                print(
+                    f"遊戲開始 {SCORE_RECORD_DELAY_SECONDS // 60} 分鐘時的分數：{score_text}。",
+                    flush=True,
+                )
+                try:
+                    append_score_record(timer_status)
+                    print(f"已追加保存至 {SCORE_RECORD_FILE}。", flush=True)
+                except OSError as error:
+                    print(f"分數已顯示在遊戲畫面，但紀錄檔寫入失敗：{error}", flush=True)
+                score_record_logged = True
 
 
             status = devtools.evaluate(game_expression(AI_MONITOR_EXPRESSION))
