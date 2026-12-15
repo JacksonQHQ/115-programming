@@ -38,10 +38,13 @@ HTTP_TIMEOUT = 5
 WEBSOCKET_TIMEOUT = 15
 POLL_INTERVAL = 0.5
 MONITOR_INTERVAL = 0.5
-GAME_SPEED_MULTIPLIER = 1.5
-LATE_GAME_START_LEVEL = 6
-LATE_GAME_SPEED_MULTIPLIER = 1.0
-GAME_SCORE_MULTIPLIER = 100000
+GAME_SPEED_MULTIPLIER = 3
+LATE_GAME_START_LEVEL = 12
+LATE_GAME_SPEED_MULTIPLIER = 1
+BOOSTED_GAME_SPEED_START_LEVEL = 10
+BOOSTED_GAME_SPEED_END_LEVEL = 16
+BOOSTED_GAME_SPEED_MULTIPLIER = 2
+GAME_SCORE_MULTIPLIER = 10
 SCORE_RECORD_DELAY_SECONDS = 120
 SCORE_RECORD_FILE = Path(__file__).with_name("tetris_2min_scores.jsonl")
 # 偏重多行清除與四消，同時保留避洞、控高的懲罰，降低盲目堆塔風險。
@@ -661,9 +664,13 @@ AI_RUNTIME_OPTIONS_EXPRESSION = r"""(() => {
     && components.find((component) => Number.isInteger(component.mLevelIndex));
   const level = levelComponent ? levelComponent.mLevelIndex + 1 : 1;
   const lateGame = level >= __LATE_GAME_START_LEVEL__;
-  const gameSpeed = lateGame
-    ? __LATE_GAME_SPEED__
-    : __GAME_SPEED__;
+  const boostedGameSpeed = level >= __BOOSTED_GAME_SPEED_START_LEVEL__
+    && level <= __BOOSTED_GAME_SPEED_END_LEVEL__;
+  const gameSpeed = boostedGameSpeed
+    ? __BOOSTED_GAME_SPEED__
+    : lateGame
+      ? __LATE_GAME_SPEED__
+      : __GAME_SPEED__;
   const actionTiming = lateGame
     ? __LATE_GAME_ACTION_TIMING__
     : __AI_ACTION_TIMING__;
@@ -789,6 +796,10 @@ def game_expression(template: str) -> str:
         raise ValueError("GAME_SPEED_MULTIPLIER 必須介於 0.5 到 3.0。")
     if not 0.5 <= LATE_GAME_SPEED_MULTIPLIER <= 3.0:
         raise ValueError("LATE_GAME_SPEED_MULTIPLIER 必須介於 0.5 到 3.0。")
+    if not 0.5 <= BOOSTED_GAME_SPEED_MULTIPLIER <= 3.0:
+        raise ValueError("BOOSTED_GAME_SPEED_MULTIPLIER 必須介於 0.5 到 3.0。")
+    if not 1 <= BOOSTED_GAME_SPEED_START_LEVEL <= BOOSTED_GAME_SPEED_END_LEVEL:
+        raise ValueError("加速等級範圍設定無效。")
     if not 1 <= GAME_SCORE_MULTIPLIER <= 1_000_000:
         raise ValueError("GAME_SCORE_MULTIPLIER 必須介於 1 到 1,000,000。")
     expression = template.replace("__GAME_SPEED__", repr(GAME_SPEED_MULTIPLIER))
@@ -808,6 +819,15 @@ def game_expression(template: str) -> str:
     ).replace(
         "__LATE_GAME_SPEED__",
         repr(LATE_GAME_SPEED_MULTIPLIER),
+    ).replace(
+        "__BOOSTED_GAME_SPEED_START_LEVEL__",
+        str(BOOSTED_GAME_SPEED_START_LEVEL),
+    ).replace(
+        "__BOOSTED_GAME_SPEED_END_LEVEL__",
+        str(BOOSTED_GAME_SPEED_END_LEVEL),
+    ).replace(
+        "__BOOSTED_GAME_SPEED__",
+        repr(BOOSTED_GAME_SPEED_MULTIPLIER),
     ).replace(
         "__LATE_GAME_ACTION_TIMING__",
         json.dumps(LATE_GAME_ACTION_TIMING, separators=(",", ":")),
@@ -1201,7 +1221,9 @@ def main():
         print(
             f"AI 多方塊搜尋與 Hold 已啟用；實際得分 x{GAME_SCORE_MULTIPLIER}，"
             f"前期速度 {GAME_SPEED_MULTIPLIER:g} 倍，"
-            f"第 {LATE_GAME_START_LEVEL} 級起自動調為 {LATE_GAME_SPEED_MULTIPLIER:g} 倍。",
+            f"第 {BOOSTED_GAME_SPEED_START_LEVEL}–{BOOSTED_GAME_SPEED_END_LEVEL} 級"
+            f"速度 {BOOSTED_GAME_SPEED_MULTIPLIER:g} 倍，"
+            f"第 {BOOSTED_GAME_SPEED_END_LEVEL + 1} 級起速度 {LATE_GAME_SPEED_MULTIPLIER:g} 倍。",
             flush=True,
         )
         print(
@@ -1219,6 +1241,7 @@ def main():
 
         monitor_state = "ready"
         last_late_game = hold_status.get("lateGame")
+        last_game_speed = hold_status.get("gameSpeed")
         score_record_logged = False
         while True:
             time.sleep(MONITOR_INTERVAL)
@@ -1246,10 +1269,19 @@ def main():
             status = devtools.evaluate(game_expression(AI_MONITOR_EXPRESSION))
             runtime_status = devtools.evaluate(game_expression(AI_RUNTIME_OPTIONS_EXPRESSION))
             if runtime_status and runtime_status.get("ready"):
+                if (
+                    last_game_speed is not None
+                    and runtime_status.get("gameSpeed") != last_game_speed
+                ):
+                    print(
+                        f"進入第 {runtime_status.get('level')} 級，"
+                        f"遊戲速度已調為 {runtime_status.get('gameSpeed'):g} 倍。",
+                        flush=True,
+                    )
+                last_game_speed = runtime_status.get("gameSpeed")
                 if last_late_game is not None and runtime_status.get("lateGame") != last_late_game:
                     print(
                         f"進入第 {runtime_status.get('level')} 級，"
-                        f"遊戲速度已調為 {runtime_status.get('gameSpeed'):g} 倍，"
                         "AI 動作節奏已自動調整。",
                         flush=True,
                     )
