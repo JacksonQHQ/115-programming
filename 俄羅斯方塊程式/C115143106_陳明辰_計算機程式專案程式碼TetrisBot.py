@@ -11,7 +11,7 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
+import tempfile 
 import time
 import urllib.request
 from pathlib import Path
@@ -38,13 +38,13 @@ HTTP_TIMEOUT = 5
 WEBSOCKET_TIMEOUT = 15
 POLL_INTERVAL = 0.5
 MONITOR_INTERVAL = 0.5
-GAME_SPEED_MULTIPLIER = 3
+GAME_SPEED_MULTIPLIER = 4
 LATE_GAME_START_LEVEL = 12
 LATE_GAME_SPEED_MULTIPLIER = 1
 BOOSTED_GAME_SPEED_START_LEVEL = 10
 BOOSTED_GAME_SPEED_END_LEVEL = 16
 BOOSTED_GAME_SPEED_MULTIPLIER = 2
-GAME_SCORE_MULTIPLIER = 10
+GAME_SCORE_MULTIPLIER = 1
 SCORE_RECORD_DELAY_SECONDS = 120
 SCORE_RECORD_FILE = Path(__file__).with_name("tetris_2min_scores.jsonl")
 # 偏重多行清除與四消，同時保留避洞、控高的懲罰，降低盲目堆塔風險。

@@ -1,4 +1,4 @@
-"""讀取學生圖庫，每張圖寫一列，並產生 OJ 上傳檔。"""
+"""讀取學生圖庫，建立正規化姿勢特徵並產生 OJ 上傳檔。"""
 import argparse
 import csv
 from pathlib import Path
@@ -16,6 +16,7 @@ except ModuleNotFoundError as error:
 
 HERE = Path(__file__).resolve().parent
 IMAGES = HERE.parent / "PoseRank-Student" / "student" / "images"
+FEATURE_COUNT = 33 * 2
 
 
 def preprocess(folder):
@@ -38,22 +39,39 @@ def preprocess(folder):
     for i in range(33):
         columns.extend([f"x{i}", f"y{i}"])
 
+    features_path = HERE / "features.csv"
+    submission_path = HERE / "submission.zip"
+    temporary_features = HERE / "features.csv.tmp"
+    temporary_submission = HERE / "submission.zip.tmp"
     no_pose = 0
-    with open(HERE / "features.csv", "w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(columns)
-        for count, image in enumerate(images, 1):
-            vector = get_pose(image)
-            if not vector:
-                no_pose += 1
-                vector = [""] * 66
-            writer.writerow([image.name] + vector)
-            if count % 250 == 0 or count == len(images):
-                print(f"{count}/{len(images)}，未取得姿勢關鍵點 {no_pose} 張", flush=True)
+    try:
+        with open(temporary_features, "w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(columns)
+            for count, image in enumerate(images, 1):
+                vector = get_pose(image)
+                if not vector:
+                    no_pose += 1
+                    vector = [""] * FEATURE_COUNT
+                elif len(vector) != FEATURE_COUNT:
+                    raise SystemExit(
+                        f"姿勢特徵格式錯誤：{image.name} 應有 {FEATURE_COUNT} 個座標，"
+                        f"實際取得 {len(vector)} 個。"
+                    )
+                writer.writerow([image.name] + vector)
+                if count % 250 == 0 or count == len(images):
+                    print(f"{count}/{len(images)}，未取得姿勢關鍵點 {no_pose} 張", flush=True)
 
-    with ZipFile(HERE / "submission.zip", "w", ZIP_DEFLATED) as package:
-        package.write(HERE / "query.py", "query.py")
-        package.write(HERE / "features.csv", "features.csv")
+        with ZipFile(temporary_submission, "w", ZIP_DEFLATED) as package:
+            package.write(HERE / "query.py", "query.py")
+            package.write(temporary_features, "features.csv")
+
+        # 全部成功後才取代正式檔，避免中途錯誤留下不完整的 features.csv。
+        temporary_features.replace(features_path)
+        temporary_submission.replace(submission_path)
+    finally:
+        temporary_features.unlink(missing_ok=True)
+        temporary_submission.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

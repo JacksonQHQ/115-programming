@@ -25,9 +25,9 @@ C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python preprocessing
 C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python query.py "D:\query.jpg"
 ```
 
-preprocessing.py 會讀取指定資料夾下的 JPG，以 33 個點的 x、y 座標建立 features.csv。姿勢模型先以預設信心門檻偵測；若沒有產生關鍵點，會再以 0.3 門檻重試一次。重試仍失敗的圖片會保留檔名、座標留白；這代表模型未取得姿勢關鍵點，不等於圖片中一定沒有人。重新執行會覆寫 features.csv 和 submission.zip。
+preprocessing.py 會讀取指定資料夾下的 JPG，以 33 個姿勢關鍵點建立 features.csv。座標會依肩膀／髖部中心與軀幹長度正規化，降低人物在畫面中的平移、大小與圖片長寬比對比對結果的影響。姿勢模型先以預設信心門檻偵測；若沒有產生關鍵點，會依序降低門檻重試，最後再以 0.2 門檻測試旋轉 180 度的圖片。重試仍失敗的圖片會保留檔名、座標留白；這代表模型未取得姿勢關鍵點，不等於圖片中一定沒有人。重新執行會更新 features.csv 和 submission.zip；若處理中途失敗，會保留前一次完整輸出。
 
-query.py 讀取一張查詢圖片，取 66 個座標值，計算歐氏距離並列出最接近的 45 個檔名。查詢圖片偵測不到人體時回傳空串列。這個版本沒有另外判斷圖庫是否有相同姿勢。
+query.py 讀取一張查詢圖片，以正規化骨架座標與 8 個主要關節角的加權距離比對圖庫，並依圖庫近鄰距離估計相似門檻；只回傳門檻內最多 45 個不重複檔名，沒有符合者或查詢圖片偵測不到人體時回傳空串列。此作法以姿勢特徵搜尋，不使用題目答案或人工標籤；OJ 的每題 F1 仍由評測網站依正解計算。
 
 修改 query.py 後，記得把新版本與 features.csv 重新打包。別把整個教材包、模型或圖片傳到評測網站。若改變特徵格式，請重新執行前處理。
 
