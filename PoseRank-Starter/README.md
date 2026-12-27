@@ -12,22 +12,18 @@
 C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python preprocessing.py
 ```
 
-若提示缺少 `mediapipe`、`numpy` 或 `PIL`，請確認不是直接呼叫系統的 `python`；套件必須安裝在 `iem_python` 環境中。需要安裝時可執行：
+評測容器使用 Python 3.12、MediaPipe 1.0.1、NumPy 2.5.3、OpenCV 5.0.0.93 和 Pillow 12.3，且不可連網；查詢程式透過 `POSE_MODEL` 環境變數讀取 Lite 模型。提交 ZIP 不要包含模型、第三方套件或圖片。
 
-```powershell
-C:\Users\user\anaconda3\Scripts\conda.exe install -n iem_python -c conda-forge mediapipe numpy pillow
-```
-
-若圖片放在其他位置，將路徑作為參數傳入。模型檔 `pose_landmarker_lite.task` 須與兩個程式放在一起。
+若圖片放在其他位置，將路徑作為參數傳入。本機執行時可將 `pose_landmarker_lite.task` 放在 `query.py` 旁；評測容器則使用 `POSE_MODEL` 指定模型路徑。
 
 ```powershell
 C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python preprocessing.py "D:\student\images"
 C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python query.py "D:\query.jpg"
 ```
 
-preprocessing.py 會讀取指定資料夾下的 JPG，以 33 個姿勢關鍵點建立 features.csv。座標會依肩膀／髖部中心與軀幹長度正規化，降低人物在畫面中的平移、大小與圖片長寬比對比對結果的影響。姿勢模型先以預設信心門檻偵測；若沒有產生關鍵點，會依序降低門檻重試，最後再以 0.2 門檻測試旋轉 180 度的圖片。重試仍失敗的圖片會保留檔名、座標留白；這代表模型未取得姿勢關鍵點，不等於圖片中一定沒有人。重新執行會更新 features.csv 和 submission.zip；若處理中途失敗，會保留前一次完整輸出。
+preprocessing.py 每張圖建立一列，最多儲存 4 組 33 點 x/y 座標（原圖、鏡像、補邊、補邊鏡像），故 features.csv 共 265 欄。各視角都由 MediaPipe 動態偵測，沒有標籤。偵測失敗的視角留白；全部失敗時保留檔名並留白。重新執行會更新 features.csv 和 submission.zip；若處理中途失敗，會保留前一次完整輸出。
 
-query.py 讀取一張查詢圖片，以正規化骨架座標與 8 個主要關節角的加權距離比對圖庫，並依圖庫近鄰距離估計相似門檻；只回傳門檻內最多 45 個不重複檔名，沒有符合者或查詢圖片偵測不到人體時回傳空串列。此作法以姿勢特徵搜尋，不使用題目答案或人工標籤；OJ 的每題 F1 仍由評測網站依正解計算。
+query.py 會比對多視角的核心關節座標、肢體方向、彎曲角和肢體間距，並以圖庫候選的近鄰一致性調整排序；左右鏡像也會納入比對。相似門檻與回傳數都依骨架距離動態計算，最多回傳 45 個不重複檔名；沒有相似姿勢時回傳空串列。程式不使用題目答案或人工標籤；OJ 的每題 F1 仍由評測網站依正解計算。
 
 修改 query.py 後，記得把新版本與 features.csv 重新打包。別把整個教材包、模型或圖片傳到評測網站。若改變特徵格式，請重新執行前處理。
 

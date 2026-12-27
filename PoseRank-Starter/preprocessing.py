@@ -1,11 +1,11 @@
-"""讀取學生圖庫，建立正規化姿勢特徵並產生 OJ 上傳檔。"""
+"""讀取學生圖庫，建立多視角姿勢特徵並產生 OJ 上傳檔。"""
 import argparse
 import csv
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 try:
-    from query import get_pose
+    from query import get_pose_views
 except ModuleNotFoundError as error:
     if error.name in {"mediapipe", "numpy", "PIL"}:
         raise SystemExit(
@@ -16,10 +16,13 @@ except ModuleNotFoundError as error:
 
 HERE = Path(__file__).resolve().parent
 IMAGES = HERE.parent / "PoseRank-Student" / "student" / "images"
-FEATURE_COUNT = 33 * 2
+LANDMARK_COUNT = 33
+FEATURES_PER_VIEW = LANDMARK_COUNT * 2
+MAX_VIEWS = 4
+FEATURE_COUNT = FEATURES_PER_VIEW * MAX_VIEWS
 
 
-def preprocess(folder):
+def preprocess(folder: str | Path) -> None:
     folder = Path(folder).expanduser()
     if not folder.is_dir():
         raise SystemExit(
@@ -36,8 +39,9 @@ def preprocess(folder):
         raise SystemExit(f"資料夾內找不到 JPG/JPEG 圖片：{folder.resolve()}")
 
     columns = ["filename"]
-    for i in range(33):
-        columns.extend([f"x{i}", f"y{i}"])
+    for view in range(MAX_VIEWS):
+        for i in range(LANDMARK_COUNT):
+            columns.extend([f"v{view}_x{i}", f"v{view}_y{i}"])
 
     features_path = HERE / "features.csv"
     submission_path = HERE / "submission.zip"
@@ -49,16 +53,19 @@ def preprocess(folder):
             writer = csv.writer(file)
             writer.writerow(columns)
             for count, image in enumerate(images, 1):
-                vector = get_pose(image)
-                if not vector:
+                views = get_pose_views(image)[:MAX_VIEWS]
+                if not views:
                     no_pose += 1
-                    vector = [""] * FEATURE_COUNT
-                elif len(vector) != FEATURE_COUNT:
+                    features = [""] * FEATURE_COUNT
+                elif any(len(view) != FEATURES_PER_VIEW for view in views):
                     raise SystemExit(
-                        f"姿勢特徵格式錯誤：{image.name} 應有 {FEATURE_COUNT} 個座標，"
-                        f"實際取得 {len(vector)} 個。"
+                        f"姿勢特徵格式錯誤：{image.name} 每個視角應有 "
+                        f"{FEATURES_PER_VIEW} 個座標。"
                     )
-                writer.writerow([image.name] + vector)
+                else:
+                    features = [value for view in views for value in view]
+                    features.extend([""] * (FEATURE_COUNT - len(features)))
+                writer.writerow([image.name] + features)
                 if count % 250 == 0 or count == len(images):
                     print(f"{count}/{len(images)}，未取得姿勢關鍵點 {no_pose} 張", flush=True)
 
