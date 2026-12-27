@@ -10,6 +10,12 @@ import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
+LANDMARK_COUNT = 33
+XY_SIZE = LANDMARK_COUNT * 2
+VISIBILITY_SIZE = LANDMARK_COUNT
+WORLD_SIZE = LANDMARK_COUNT * 3
+FEATURE_SIZE = XY_SIZE + VISIBILITY_SIZE + WORLD_SIZE
+MAX_VIEWS = 4
 
 
 @lru_cache(maxsize=2)
@@ -42,13 +48,27 @@ def detect_view(rgb):
         result = detector().detect(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=data)
         )
-        if result.pose_landmarks:
-            xy = np.array([(p.x, p.y) for p in result.pose_landmarks[0]])
+        if result.pose_landmarks and result.pose_world_landmarks:
+            points = result.pose_landmarks[0]
+            xy = np.array([(p.x, p.y) for p in points], dtype=np.float32)
+            visibility = np.array(
+                [getattr(p, "visibility", 1.0) or 0.0 for p in points],
+                dtype=np.float32,
+            )
+            world = np.array(
+                [
+                    (p.x, p.y, p.z)
+                    for p in result.pose_world_landmarks[0]
+                ],
+                dtype=np.float32,
+            )
             for _ in range(turns):
                 xy = np.column_stack((1 - xy[:, 1], xy[:, 0]))
             # 水平和垂直座標都以影像高度為單位，減少不同畫幅造成的肢體比例變化。
             xy[:, 0] *= rgb.shape[1] / rgb.shape[0]
-            return xy.ravel().tolist()
+            return np.concatenate(
+                (xy.ravel(), visibility, world.ravel())
+            ).tolist()
     return []
 
 
@@ -66,10 +86,15 @@ def fallback(rgb):
         result = detector(True).detect(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=data)
         )
-        if not result.pose_landmarks:
+        if not result.pose_landmarks or not result.pose_world_landmarks:
             continue
         points = result.pose_landmarks[0]
         xy = np.array([(p.x, p.y) for p in points])
+        visibility = np.array([p.visibility or 0.0 for p in points], dtype=np.float32)
+        world = np.array(
+            [(p.x, p.y, p.z) for p in result.pose_world_landmarks[0]],
+            dtype=np.float32,
+        )
         for _ in range(turns):
             xy = np.column_stack((1 - xy[:, 1], xy[:, 0]))
         xy[:, 0] = 1 - xy[:, 0]
@@ -78,6 +103,8 @@ def fallback(rgb):
             j for i in range(11, 33, 2) for j in (i + 1, i)
         ]
         xy = xy[swap]
+        visibility = visibility[swap]
+        world = world[swap]
         body = xy[11:29]
         inside = np.all((body >= -0.08) & (body <= 1.08), axis=1).mean()
         vis = np.mean(
@@ -91,7 +118,9 @@ def fallback(rgb):
         if vis * inside > quality:
             quality = vis * inside
             xy[:, 0] *= w / h
-            best = xy.ravel().tolist()
+            best = np.concatenate(
+                (xy.ravel(), visibility, world.ravel())
+            ).tolist()
         if quality > 0.86:
             break
     return best
@@ -102,11 +131,23 @@ POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 31, 32]
 SWAP = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
 START = [1, 2, 3, 4, 7, 8, 9, 10, 1, 2]
 END = [3, 4, 5, 6, 9, 10, 11, 12, 7, 8]
+WORLD_ANGLE_TRIPLETS = (
+    (11, 13, 15), (12, 14, 16),
+    (13, 11, 23), (14, 12, 24),
+    (11, 23, 25), (12, 24, 26),
+    (23, 25, 27), (24, 26, 28),
+)
+WORLD_ANGLE_SWAP = [1, 0, 3, 2, 5, 4, 7, 6]
+WORLD_ANGLE_WEIGHTS = np.asarray([0.8, 0.8, 1.1, 1.1, 1.5, 1.5, 1.4, 1.4], dtype=np.float32)
+POINT_CONFIDENCE_WEIGHTS = np.asarray(
+    [0.25] + [1.0] * 12 + [0.7] * 2, dtype=np.float32
+)
 TOP_K = 45
 
 
 def normalize(vectors):
-    xy = np.asarray(vectors, dtype=np.float32).reshape(-1, 33, 2)[:, POINTS].copy()
+    records = np.asarray(vectors, dtype=np.float32).reshape(-1, FEATURE_SIZE)
+    xy = records[:, :XY_SIZE].reshape(-1, LANDMARK_COUNT, 2)[:, POINTS].copy()
     xy -= xy[:, :13].mean(axis=1, keepdims=True)
     scale = np.sqrt((xy[:, :13] ** 2).sum(axis=2).mean(axis=1))
     return xy / np.maximum(scale[:, None, None], 1e-6)
@@ -126,6 +167,36 @@ def describe(xy):
     )
 
 
+def world_angles(records):
+    """從 MediaPipe 世界座標計算 3D 關節角，並保留每個角度的可見度信心。"""
+    records = np.asarray(records, dtype=np.float32).reshape(-1, FEATURE_SIZE)
+    visibility = np.clip(
+        np.nan_to_num(records[:, XY_SIZE:XY_SIZE + VISIBILITY_SIZE], nan=0.0),
+        0.0,
+        1.0,
+    )
+    world = records[:, XY_SIZE + VISIBILITY_SIZE:].reshape(-1, LANDMARK_COUNT, 3)
+    angles, confidence = [], []
+    for first, joint, last in WORLD_ANGLE_TRIPLETS:
+        left = world[:, first] - world[:, joint]
+        right = world[:, last] - world[:, joint]
+        denominator = np.linalg.norm(left, axis=1) * np.linalg.norm(right, axis=1)
+        cosine = np.divide(
+            np.einsum("ij,ij->i", left, right),
+            denominator,
+            out=np.zeros_like(denominator),
+            where=denominator > 1e-8,
+        )
+        angles.append(np.arccos(np.clip(cosine, -1.0, 1.0)) / np.pi)
+        confidence.append(
+            np.minimum(
+                np.minimum(visibility[:, first], visibility[:, joint]),
+                visibility[:, last],
+            )
+        )
+    return np.stack(angles, axis=1), np.stack(confidence, axis=1)
+
+
 @lru_cache(maxsize=1)
 def load_features(feature_path):
     """只索引完整的 33 點骨架。每張圖保留一至四組，檔名只出現一次。"""
@@ -133,21 +204,21 @@ def load_features(feature_path):
     with open(feature_path, encoding="utf-8-sig", newline="") as f:
         rows = csv.reader(f)
         header = next(rows)
-        n = (len(header) - 1) // 66
-        if n < 1 or n > 4 or len(header) != n * 66 + 1:
+        n = (len(header) - 1) // FEATURE_SIZE
+        if n < 1 or n > MAX_VIEWS or len(header) != n * FEATURE_SIZE + 1:
             raise ValueError("特徵欄位數錯誤")
         for row in rows:
             if len(row) != len(header):
                 continue
             indexes = []
-            for start in range(1, len(row), 66):
-                fields = row[start : start + 66]
+            for start in range(1, len(row), FEATURE_SIZE):
+                fields = row[start : start + FEATURE_SIZE]
                 if not all(fields):
                     continue
                 pts = np.asarray(fields, dtype=np.float32)
                 if (
                     not np.isfinite(pts).all()
-                    or np.ptp(pts.reshape(33, 2), axis=0).max() < 1e-6
+                    or np.ptp(pts[:XY_SIZE].reshape(LANDMARK_COUNT, 2), axis=0).max() < 1e-6
                 ):
                     continue
                 indexes.append(len(poses))
@@ -157,28 +228,79 @@ def load_features(feature_path):
                 mapping.append(indexes + [-1] * (n - len(indexes)))
     if not names:
         return [], None
-    return names, (describe(normalize(poses)), np.asarray(mapping, dtype=np.int32).T)
+    records = np.asarray(poses, dtype=np.float32)
+    geometry = describe(normalize(records))
+    visibility = records[:, XY_SIZE:XY_SIZE + VISIBILITY_SIZE][:, POINTS]
+    angles, angle_confidence = world_angles(records)
+    gallery = (geometry, visibility, angles, angle_confidence, records)
+    return names, (gallery, np.asarray(mapping, dtype=np.int32).T)
 
 
 def lengths(x):
     return np.sqrt(x[..., 0] ** 2 + x[..., 1] ** 2)
 
 
-def distance(t, gallery):
-    """分別測試水平鏡像及左右點位交換，處理側身或背向時的左右辨識差異。"""
-    best = np.full(len(gallery[0]), np.inf, dtype=np.float32)
-    for pose in (t, t[:, SWAP]):
-        for sign in (1, -1):
-            xy, unit, bends, gaps = describe(
-                pose * np.array([sign, 1], dtype=np.float32)
-            )
-            position = lengths(gallery[0] - xy).clip(max=1.6).mean(axis=1)
-            direction = lengths(gallery[1] - unit).mean(axis=1)
-            angle = np.abs(gallery[2] - bends).mean(axis=1)
-            spread = np.abs(gallery[3] - gaps).clip(max=1.6).mean(axis=1)
+def planar_distance(target, gallery_geometry):
+    """只用正規化 2D 骨架計算多關節幾何距離。"""
+    coords_gallery, bones_gallery, bends_gallery, gaps_gallery = gallery_geometry
+    target = np.asarray(target, dtype=np.float32).reshape(-1, len(POINTS), 2)
+    best = np.full(len(coords_gallery), np.inf, dtype=np.float32)
+    for points in (target, target[:, SWAP]):
+        for sign in (1.0, -1.0):
+            oriented = points.copy()
+            oriented[:, 0] *= sign
+            coords, bones, bends, gaps = describe(oriented)
+            position = lengths(coords_gallery - coords).clip(max=1.6).mean(axis=1)
+            direction = lengths(bones_gallery - bones).mean(axis=1)
+            angle = np.abs(bends_gallery - bends).mean(axis=1)
+            spread = np.abs(gaps_gallery - gaps).clip(max=1.6).mean(axis=1)
             best = np.minimum(
                 best, position + 0.38 * direction + 0.14 * angle + 0.16 * spread
             )
+    return best
+
+
+def distance(target, gallery):
+    """混合 visibility 加權的 2D 關節位置與 3D 世界座標關節角。"""
+    geometry, gallery_vis, gallery_angles, gallery_angle_conf, _ = gallery
+    record = np.asarray(target, dtype=np.float32).reshape(FEATURE_SIZE)
+    points = normalize(record[None])[0]
+    visibility = np.clip(
+        record[XY_SIZE:XY_SIZE + VISIBILITY_SIZE][POINTS], 0.0, 1.0
+    )
+    target_angles, target_angle_conf = world_angles(record[None])
+    target_angles = target_angles[0]
+    target_angle_conf = target_angle_conf[0]
+    best = np.full(len(gallery_vis), np.inf, dtype=np.float32)
+
+    for swapped in (False, True):
+        qpoints = points[SWAP] if swapped else points
+        qvisibility = visibility[SWAP] if swapped else visibility
+        qangles = target_angles[WORLD_ANGLE_SWAP] if swapped else target_angles
+        qangle_conf = target_angle_conf[WORLD_ANGLE_SWAP] if swapped else target_angle_conf
+        for sign in (1.0, -1.0):
+            oriented = qpoints.copy()
+            oriented[:, 0] *= sign
+            coords, bones, bends, gaps = describe(oriented[None])
+
+            point_conf = np.minimum(gallery_vis, qvisibility[None, :])
+            point_weights = point_conf * POINT_CONFIDENCE_WEIGHTS[None, :]
+            point_error = lengths(geometry[0] - coords)
+            position = np.sum(point_error * point_weights, axis=1) / np.maximum(
+                point_weights.sum(axis=1), 1e-6
+            )
+            direction = lengths(geometry[1] - bones).mean(axis=1)
+            planar_angle = np.abs(geometry[2] - bends).mean(axis=1)
+            spread = np.abs(geometry[3] - gaps).clip(max=1.6).mean(axis=1)
+            planar = position + 0.38 * direction + 0.14 * planar_angle + 0.16 * spread
+
+            confidence = np.minimum(gallery_angle_conf, qangle_conf[None, :])
+            angle_weights = confidence * WORLD_ANGLE_WEIGHTS[None, :]
+            angle_error = np.abs(gallery_angles - qangles[None, :])
+            world_angle = np.sum(angle_error * angle_weights, axis=1) / np.maximum(
+                angle_weights.sum(axis=1), 1e-6
+            )
+            best = np.minimum(best, 0.8 * planar + 0.2 * world_angle)
     return best
 
 
@@ -253,8 +375,9 @@ def neighbor_cost(xy, direct):
 
 def score_views(views, index):
     gallery, mapping = index[1]
-    inputs = normalize(views)
-    scores = np.stack([distance(t[None], gallery) for t in inputs])
+    records = np.asarray(views, dtype=np.float32).reshape(-1, FEATURE_SIZE)
+    inputs = normalize(records)
+    scores = np.stack([distance(record, gallery) for record in records])
     # 四組查詢與四組圖庫偵測可各自比對，缺失的偵測保留空位。
     cost = scores[:, mapping]
     cost[:, mapping < 0] = np.inf
@@ -273,7 +396,7 @@ def merge(cost, inputs):
     local = np.partition(scores, k - 1, axis=1)[:, :k].mean(1)
     # 偏好有圖庫近鄰支持且和其他偵測接近的查詢骨架。
     desc = describe(inputs)
-    agreement = np.median([distance(x[None], desc) for x in inputs], axis=1)
+    agreement = np.median([planar_distance(x[None], desc) for x in inputs], axis=1)
     logits = (
         -(local - local.min()) / 0.15
         - np.minimum(agreement - agreement.min(), 0.75) / 0.70
@@ -299,9 +422,15 @@ def rerank(merged, index):
     near, direct, minimum, orient = merged
     gallery, mapping = index[1]
     selected = mapping[orient, near]
-    subset = tuple(a[selected] for a in gallery)
+    subset = (
+        tuple(a[selected] for a in gallery[0]),
+        gallery[1][selected],
+        gallery[2][selected],
+        gallery[3][selected],
+        gallery[4][selected],
+    )
     size = min(len(near), 10)
-    d = np.array([distance(subset[0][i : i + 1], subset) for i in range(size)])
+    d = np.array([distance(subset[4][i], subset) for i in range(size)])
     # 以最近的十張圖投票，再依鄰近骨架之間的距離調整後段排名。
     cohesion = np.median(d[:, :size], axis=1)
     votes = np.exp(
@@ -310,7 +439,7 @@ def rerank(merged, index):
     consensus = np.average(d, axis=0, weights=votes)
     alpha = 0.48 * min(1.0, direct[0] / 0.4)
     base = (1 - alpha) * direct + alpha * consensus
-    support = neighbor_cost(subset[0], base)
+    support = neighbor_cost(subset[0][0], base)
     return near, base, support, direct, minimum
 
 
@@ -363,9 +492,14 @@ def rescue(rgb):
         res = detector(True).detect(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=data)
         )
-        if not res.pose_landmarks:
+        if not res.pose_landmarks or not res.pose_world_landmarks:
             continue
         pts = res.pose_landmarks[0]
+        visibility = np.array([p.visibility or 0.0 for p in pts], dtype=np.float32)
+        world = np.array(
+            [(p.x, p.y, p.z) for p in res.pose_world_landmarks[0]],
+            dtype=np.float32,
+        )
         vis = np.mean([pts[j].visibility or 0 for j in POINTS])
         if vis < 0.58:
             continue
@@ -378,7 +512,9 @@ def rescue(rgb):
             continue
         if np.ptp(body, axis=0).max() < 0.22:
             continue
-        return (xy / h).ravel().tolist()
+        xy[:, 0] /= h
+        xy[:, 1] /= h
+        return np.concatenate((xy.ravel(), visibility, world.ravel())).tolist()
     return []
 
 

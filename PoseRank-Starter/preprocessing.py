@@ -17,7 +17,10 @@ except ModuleNotFoundError as error:
 HERE = Path(__file__).resolve().parent
 IMAGES = HERE.parent / "PoseRank-Student" / "student" / "images"
 LANDMARK_COUNT = 33
-FEATURES_PER_VIEW = LANDMARK_COUNT * 2
+XY_COUNT = LANDMARK_COUNT * 2
+VISIBILITY_COUNT = LANDMARK_COUNT
+WORLD_COUNT = LANDMARK_COUNT * 3
+FEATURES_PER_VIEW = XY_COUNT + VISIBILITY_COUNT + WORLD_COUNT
 MAX_VIEWS = 4
 FEATURE_COUNT = FEATURES_PER_VIEW * MAX_VIEWS
 
@@ -42,6 +45,9 @@ def preprocess(folder: str | Path) -> None:
     for view in range(MAX_VIEWS):
         for i in range(LANDMARK_COUNT):
             columns.extend([f"v{view}_x{i}", f"v{view}_y{i}"])
+        columns.extend([f"v{view}_vis{i}" for i in range(LANDMARK_COUNT)])
+        for i in range(LANDMARK_COUNT):
+            columns.extend([f"v{view}_world_x{i}", f"v{view}_world_y{i}", f"v{view}_world_z{i}"])
 
     features_path = HERE / "features.csv"
     submission_path = HERE / "submission.zip"
@@ -63,7 +69,11 @@ def preprocess(folder: str | Path) -> None:
                         f"{FEATURES_PER_VIEW} 個座標。"
                     )
                 else:
-                    features = [value for view in views for value in view]
+                    features = [
+                        format(float(value), ".7g")
+                        for view in views
+                        for value in view
+                    ]
                     features.extend([""] * (FEATURE_COUNT - len(features)))
                 writer.writerow([image.name] + features)
                 if count % 250 == 0 or count == len(images):

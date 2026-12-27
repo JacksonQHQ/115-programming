@@ -21,9 +21,9 @@ C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python preprocessing
 C:\Users\user\anaconda3\Scripts\conda.exe run -n iem_python python query.py "D:\query.jpg"
 ```
 
-preprocessing.py 每張圖建立一列，最多儲存 4 組 33 點 x/y 座標（原圖、鏡像、補邊、補邊鏡像），故 features.csv 共 265 欄。各視角都由 MediaPipe 動態偵測，沒有標籤。偵測失敗的視角留白；全部失敗時保留檔名並留白。重新執行會更新 features.csv 和 submission.zip；若處理中途失敗，會保留前一次完整輸出。
+preprocessing.py 每張圖建立一列，最多儲存 4 組骨架特徵（原圖、鏡像、補邊、補邊鏡像），每組含 33 點 x/y、visibility 和世界座標 x/y/z，features.csv 共 793 欄。各視角都由 MediaPipe 動態偵測，沒有標籤。偵測失敗的視角留白；全部失敗時保留檔名並留白。重新執行會更新 features.csv 和 submission.zip；若處理中途失敗，會保留前一次完整輸出。
 
-query.py 會比對多視角的核心關節座標、肢體方向、彎曲角和肢體間距，並以圖庫候選的近鄰一致性調整排序；左右鏡像也會納入比對。相似門檻與回傳數都依骨架距離動態計算，最多回傳 45 個不重複檔名；沒有相似姿勢時回傳空串列。程式不使用題目答案或人工標籤；OJ 的每題 F1 仍由評測網站依正解計算。
+query.py 會比對多視角的核心關節座標、肢體方向、彎曲角、肢體間距，以及 visibility 加權的 3D 世界座標關節角；左右鏡像也會納入比對，並以候選近鄰一致性調整排序。相似門檻與回傳數都依骨架距離動態計算，最多回傳 45 個不重複檔名；沒有相似姿勢時回傳空串列。程式不使用題目答案或人工標籤；OJ 的每題 F1 仍由評測網站依正解計算。
 
 修改 query.py 後，記得把新版本與 features.csv 重新打包。別把整個教材包、模型或圖片傳到評測網站。若改變特徵格式，請重新執行前處理。
 
