@@ -142,7 +142,7 @@ WORLD_ANGLE_WEIGHTS = np.asarray([0.8, 0.8, 1.1, 1.1, 1.5, 1.5, 1.4, 1.4], dtype
 POINT_CONFIDENCE_WEIGHTS = np.asarray(
     [0.25] + [1.0] * 12 + [0.7] * 2, dtype=np.float32
 )
-TOP_K = 45
+TOP_K = 42
 
 
 def normalize(vectors):
@@ -312,7 +312,7 @@ def choose_count(sorted_scores):
     k = np.arange(32, min(TOP_K, len(sorted_scores) - 1) + 1)
     if not len(k):
         return min(TOP_K, len(sorted_scores))
-    # 越偏離預設的 45 張，要求的距離斷層越大。
+    # 越偏離目前的回傳上限，要求的距離斷層越大。
     strength = gaps[k - 1] / (1 + np.abs(k - TOP_K) / 12)
     j = int(np.argmax(strength))
     if strength[j] > max(0.008, 3.2 * np.median(gaps[20:70])):
